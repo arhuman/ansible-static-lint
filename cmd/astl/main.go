@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 
@@ -144,30 +145,41 @@ type cliOptions struct {
 }
 
 // errUsage reports a command line that parsed but cannot run; the usage text
-// has already been written.
+// or the reason has already been written.
 var errUsage = errors.New("usage")
 
 // parseArgs parses the command line, writing flag errors and usage to stderr.
 // A request for the version needs no paths, so it is exempt from that check.
+//
+// --offline and --nocolor are accepted and ignored, because the VS Code Ansible
+// extension always sends them; --fix is refused (ADR 0011). Every other unknown
+// flag stays fatal: one such as --profile changes the verdict.
 func parseArgs(args []string, stderr io.Writer) (cliOptions, error) {
 	fs := flag.NewFlagSet("astl", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var (
-		formatName  = fs.String("f", "pep8", "output format: pep8 or sarif")
-		formatLong  = fs.String("format", "", "output format: pep8 or sarif")
+		formatName  = fs.String("f", "pep8", "output format: pep8, sarif or codeclimate")
+		formatLong  = fs.String("format", "", "output format: pep8, sarif or codeclimate")
 		idsName     = fs.String("ids", "upstream", "rule identifier taxonomy: upstream or native")
 		configPath  = fs.String("c", "", "configuration file to use instead of searching for one")
 		configLong  = fs.String("config", "", "configuration file to use instead of searching for one")
 		ignorePath  = fs.String("i", "", "ignore file to use instead of searching for one")
 		ignoreLong  = fs.String("ignore-file", "", "ignore file to use instead of searching for one")
 		showVersion = fs.Bool("version", false, "print version and exit")
+		fix         = fs.Bool("fix", false, "not supported: astl never rewrites files")
 	)
+	fs.Bool("offline", false, "accepted for ansible-lint compatibility and ignored")
+	fs.Bool("nocolor", false, "accepted for ansible-lint compatibility and ignored")
 	fs.Usage = func() {
 		diag(stderr, "usage: astl [options] <paths...>\n\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
 		return cliOptions{}, err
+	}
+	if *fix {
+		diag(stderr, "astl: --fix is not supported; disable ansible.validation.lint.autoFixOnSave\n")
+		return cliOptions{}, errUsage
 	}
 	opts := cliOptions{
 		format:  cmp.Or(*formatLong, *formatName),
@@ -218,7 +230,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		SkipList:   cfg.SkipList,
 		WarnList:   cfg.WarnList,
 	}
-	findings, unchecked, err := lint(opts.paths, projectRoot(opts.paths, opts.config), cfg, sel, stderr)
+	findings, failed, unchecked, err := lint(opts.paths, projectRoot(opts.paths, opts.config), cfg, sel, stderr)
 	if err != nil {
 		diag(stderr, "astl: %v\n", err)
 		return exitError
@@ -227,7 +239,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// read neither flag it sets, so this equals upstream's mid-pipeline order.
 	findings = ignores.Apply(findings)
 
-	if err := emit(stdout, findings, opts.format, opts.ids, discover.WorkingDir(), sel); err != nil {
+	if err := emit(stdout, findings, failed, opts.format, opts.ids, discover.WorkingDir(), sel); err != nil {
 		diag(stderr, "astl: %v\n", err)
 		return exitError
 	}
@@ -312,7 +324,9 @@ func failures(findings []rules.Finding) int {
 // emit renders findings to w in the requested format and rule-id taxonomy.
 // workDir and sel describe the run rather than its findings, and only the SARIF
 // document has anywhere to put them; pep8 is a line format and ignores both.
-func emit(w io.Writer, findings []rules.Finding, formatName, idsName, workDir string, sel rules.Selection) error {
+// failed reaches only CodeClimate, whose editor consumer ignores the exit code;
+// pep8 must keep it off stdout for parity.
+func emit(w io.Writer, findings []rules.Finding, failed []format.Unchecked, formatName, idsName, workDir string, sel rules.Selection) error {
 	var style rules.IDStyle
 	switch idsName {
 	case string(rules.IDUpstream):
@@ -330,6 +344,8 @@ func emit(w io.Writer, findings []rules.Finding, formatName, idsName, workDir st
 		err = format.PEP8(bw, findings, style)
 	case "sarif":
 		err = format.SARIF(bw, findings, build.version, style, workDir, sel)
+	case "codeclimate":
+		err = format.CodeClimate(bw, findings, style, failed)
 	default:
 		return fmt.Errorf("unknown format %q", formatName)
 	}
@@ -342,7 +358,9 @@ func emit(w io.Writer, findings []rules.Finding, formatName, idsName, workDir st
 // lint discovers and checks every lintable under paths. Files that cannot be
 // discovered, read or parsed are reported on warn and skipped, and counted into
 // the returned unchecked total so the caller can refuse to call the run clean;
-// only a failure that invalidates the whole run comes back as an error.
+// only a failure that invalidates the whole run comes back as an error. failed
+// names, sorted by path, the files that were found but could not be read or
+// parsed; a discovery failure has no file to name and is only counted.
 //
 // root is the run's project root: a walked file or an include child resolving
 // outside it is not linted, while a file named in paths always is.
@@ -350,18 +368,17 @@ func emit(w io.Writer, findings []rules.Finding, formatName, idsName, workDir st
 // sel comes from the caller rather than from cfg here because the report needs
 // it too, and deriving it twice would let the rules a run applies and the rules
 // it declares drift apart.
-func lint(paths []string, root string, cfg config.Config, sel rules.Selection, warn io.Writer) (found []rules.Finding, unchecked int, err error) {
+func lint(paths []string, root string, cfg config.Config, sel rules.Selection, warn io.Writer) (found []rules.Finding, failed []format.Unchecked, unchecked int, err error) {
 	items, soft, err := discover.WalkWithin(root, paths, cfg.ExcludePaths)
 	for _, e := range soft {
 		diag(warn, "astl: %v\n", e)
 	}
-	unchecked += len(soft)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, 0, err
 	}
 	opt, err := ruleOptions(cfg, warn)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, 0, err
 	}
 	// Each round lints the files one more include away from the walk; the
 	// workers parse each file once and report what it includes as they go.
@@ -372,22 +389,24 @@ func lint(paths []string, root string, cfg config.Config, sel rules.Selection, w
 		// Sized from the input discovered so far, so it follows each round.
 		sized = append(sized, round...)
 		setMemoryLimit(sized)
-		found, failed, err := lintRound(round, opt, includes, warn)
+		found, roundFailed, err := lintRound(round, opt, includes, warn)
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, 0, err
 		}
 		all = append(all, found...)
-		unchecked += failed
+		failed = append(failed, roundFailed...)
 	}
 
 	all = rules.Select(all, sel)
 	rules.Sort(all)
-	return rules.Dedupe(all), unchecked, nil
+	// The workers finish in any order; the report must not.
+	slices.SortFunc(failed, func(a, b format.Unchecked) int { return strings.Compare(a.Path, b.Path) })
+	return rules.Dedupe(all), failed, len(soft) + len(failed), nil
 }
 
 // lintRound lints items in parallel, handing every parsed file to includes so
-// the next round needs no second read. failed counts the files not checked.
-func lintRound(items []discover.Item, opt rules.Options, includes *discover.Includes, warn io.Writer) (all []rules.Finding, failed int, err error) {
+// the next round needs no second read. failed names the files not checked.
+func lintRound(items []discover.Item, opt rules.Options, includes *discover.Includes, warn io.Writer) (all []rules.Finding, failed []format.Unchecked, err error) {
 	var mu sync.Mutex
 	g, ctx := errgroup.WithContext(context.Background())
 	g.SetLimit(runtime.NumCPU())
@@ -408,7 +427,7 @@ func lintRound(items []discover.Item, opt rules.Options, includes *discover.Incl
 			if failure != nil {
 				mu.Lock()
 				diag(warn, "astl: %v\n", failure)
-				failed++
+				failed = append(failed, format.Unchecked{Path: item.Path, Reason: failure.Error()})
 				mu.Unlock()
 			}
 			if len(found) == 0 {
@@ -421,7 +440,7 @@ func lintRound(items []discover.Item, opt rules.Options, includes *discover.Incl
 		})
 	}
 	if err := g.Wait(); err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	return all, failed, nil
 }

@@ -667,3 +667,111 @@ func TestSARIFEnabledStaysUpstreamUnderNativeIDs(t *testing.T) {
 		}
 	}
 }
+
+// parsedIssue restates the CodeClimate fields the VS Code Ansible language
+// server reads, so a renamed JSON tag fails here instead of round-tripping.
+type parsedIssue struct {
+	Type        string `json:"type"`
+	CheckName   string `json:"check_name"`
+	Description string `json:"description"`
+	Severity    string `json:"severity"`
+	URL         string `json:"url"`
+	Location    struct {
+		Path  string `json:"path"`
+		Lines *struct {
+			Begin int `json:"begin"`
+		} `json:"lines"`
+		Positions *struct {
+			Begin struct {
+				Line   int `json:"line"`
+				Column int `json:"column"`
+			} `json:"begin"`
+		} `json:"positions"`
+	} `json:"location"`
+}
+
+func decodeCodeClimate(t *testing.T, findings []rules.Finding, style rules.IDStyle, unchecked []Unchecked) []parsedIssue {
+	t.Helper()
+	var b strings.Builder
+	if err := CodeClimate(&b, findings, style, unchecked); err != nil {
+		t.Fatal(err)
+	}
+	var issues []parsedIssue
+	if err := json.Unmarshal([]byte(b.String()), &issues); err != nil {
+		t.Fatalf("CodeClimate output is not a JSON array: %v\n%s", err, b.String())
+	}
+	return issues
+}
+
+// TestCodeClimateCleanRunIsAnEmptyArray pins that a clean run still writes a
+// document: the extension shows a process-error popup on empty stdout.
+func TestCodeClimateCleanRunIsAnEmptyArray(t *testing.T) {
+	var b strings.Builder
+	if err := CodeClimate(&b, nil, rules.IDUpstream, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(b.String()); got != "[]" {
+		t.Errorf("got %q, want []", got)
+	}
+}
+
+func TestCodeClimateIssueFields(t *testing.T) {
+	issues := decodeCodeClimate(t, []rules.Finding{
+		{Path: "a.yml", Line: 2, Column: 3, Tag: "name[play]", Message: "All plays should be named."},
+		{Path: "b.yml", Line: 4, Tag: "run-once[task]", Message: "m", Warning: true},
+	}, rules.IDUpstream, nil)
+	if len(issues) != 2 {
+		t.Fatalf("got %d issues, want 2", len(issues))
+	}
+	play, warn := issues[0], issues[1]
+	if play.Type != "issue" || play.CheckName != "name[play]" || play.Description != "All plays should be named." {
+		t.Errorf("issue = %+v", play)
+	}
+	if play.Severity != "major" || warn.Severity != "minor" {
+		t.Errorf("severities = %q, %q, want major, minor", play.Severity, warn.Severity)
+	}
+	if play.URL != upstreamRuleDoc+"name/" || warn.URL != upstreamRuleDoc+"run-once/" {
+		t.Errorf("urls = %q, %q, want the base rule's page", play.URL, warn.URL)
+	}
+	if play.Location.Path != "a.yml" || play.Location.Positions == nil || play.Location.Lines != nil ||
+		play.Location.Positions.Begin.Line != 2 || play.Location.Positions.Begin.Column != 3 {
+		t.Errorf("a finding with a column: location = %+v, want positions 2:3 only", play.Location)
+	}
+	if warn.Location.Lines == nil || warn.Location.Positions != nil || warn.Location.Lines.Begin != 4 {
+		t.Errorf("a finding without a column: location = %+v, want lines.begin 4 only", warn.Location)
+	}
+}
+
+func TestCodeClimateSwitchesWithTheTaxonomy(t *testing.T) {
+	tests := map[rules.IDStyle][2]string{
+		rules.IDUpstream: {"no-changed-when", worded.Message},
+		rules.IDNative:   {"task.unguarded-change", worded.NativeMessage},
+	}
+	for style, want := range tests {
+		got := decodeCodeClimate(t, []rules.Finding{worded}, style, nil)[0]
+		if got.CheckName != want[0] || got.Description != want[1] {
+			t.Errorf("%s: check_name %q, description %q, want %q, %q", style, got.CheckName, got.Description, want[0], want[1])
+		}
+		if got.URL != upstreamRuleDoc+"no-changed-when/" {
+			t.Errorf("%s: url = %q, want upstream's page whatever the taxonomy", style, got.URL)
+		}
+	}
+}
+
+// TestCodeClimateReportsUncheckedFiles pins the issue that keeps a broken file
+// from looking clean in an editor, which ignores the exit code.
+func TestCodeClimateReportsUncheckedFiles(t *testing.T) {
+	for _, style := range []rules.IDStyle{rules.IDUpstream, rules.IDNative} {
+		issues := decodeCodeClimate(t, nil, style, []Unchecked{{Path: "bad.yml", Reason: "bad.yml: not checked"}})
+		if len(issues) != 1 {
+			t.Fatalf("%s: got %d issues, want 1", style, len(issues))
+		}
+		got := issues[0]
+		if got.CheckName != "astl[unchecked]" || got.Severity != "major" || got.Description != "bad.yml: not checked" {
+			t.Errorf("%s: issue = %+v", style, got)
+		}
+		if got.Location.Path != "bad.yml" || got.Location.Lines == nil || got.Location.Lines.Begin != 1 {
+			t.Errorf("%s: location = %+v, want bad.yml line 1", style, got.Location)
+		}
+	}
+}

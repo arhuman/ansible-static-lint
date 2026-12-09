@@ -26,6 +26,12 @@ place that can say so. Treat 3 as "fix the broken file, then trust the run".
 In CI, exit 3 must fail the step. An unchecked file produces no findings, so a
 run that let it pass would read as clean.
 
+Under `-f codeclimate`, each file that could not be read or parsed is also an
+issue on stdout, with `check_name` `astl[unchecked]` on line 1, because the
+editors reading that format ignore the exit code. A failure while walking a
+directory names no file to attach an issue to, so it stays on stderr and in the
+exit code only.
+
 ## What does not count as unchecked
 
 Files that were never YAML in the first place, such as Jinja2 templates and

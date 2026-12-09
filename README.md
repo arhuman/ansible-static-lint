@@ -236,6 +236,7 @@ upload to GitHub code scanning, and the pre-commit variants.
 ```sh
 astl path/to/playbooks     # pep8 lines on stdout
 astl -f sarif .            # SARIF 2.1.0 instead, see docs/sarif.md
+astl -f codeclimate .      # CodeClimate JSON for editors, see docs/editors.md
 astl -c ci.ansible-lint .  # lint against a named config
 ```
 
@@ -268,7 +269,7 @@ what does not count as unchecked.
 both taxonomies are derived from.
 
 `--ids native` switches output to the native vocabulary: both the rule
-identifier and the message wording, in pep8 and SARIF alike. The default is
+identifier and the message wording, in pep8, SARIF and CodeClimate alike. The default is
 `--ids upstream`, which keeps the pep8 output byte for byte identical to
 ansible-lint's. The SARIF document is not held to that comparison and does not
 try to match upstream's own SARIF, for the reasons in

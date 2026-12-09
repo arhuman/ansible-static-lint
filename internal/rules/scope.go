@@ -76,7 +76,7 @@ func Descriptors(style IDStyle) []Descriptor {
 	}
 	out := make([]Descriptor, 0, len(equivalence))
 	for _, p := range equivalence {
-		base := baseRule(p.upstream)
+		base := BaseRule(p.upstream)
 		if !implemented[base] {
 			continue
 		}
@@ -91,9 +91,9 @@ func Descriptors(style IDStyle) []Descriptor {
 	return out
 }
 
-// baseRule strips a subtag: `name[play]` is reported by the `name` rule. A tag
+// BaseRule strips a subtag: `name[play]` is reported by the `name` rule. A tag
 // carrying no subtag is its own base.
-func baseRule(tag string) string {
+func BaseRule(tag string) string {
 	if i := strings.IndexByte(tag, '['); i >= 0 {
 		return tag[:i]
 	}
