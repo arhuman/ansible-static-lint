@@ -930,3 +930,143 @@ func TestDiagFiltersArgumentsNotFormat(t *testing.T) {
 		t.Errorf("diag wrote %q, want %q", got, want)
 	}
 }
+
+// vscodeRepo is a working directory holding one playbook, as the Ansible VS
+// Code extension runs the linter from the workspace folder. It returns the
+// playbook's absolute path, which is what the extension passes.
+func vscodeRepo(t *testing.T, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "site-playbook.yml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	return path
+}
+
+type cliIssue struct {
+	Type        string `json:"type"`
+	CheckName   string `json:"check_name"`
+	Description string `json:"description"`
+	Severity    string `json:"severity"`
+	URL         string `json:"url"`
+	Location    struct {
+		Path  string `json:"path"`
+		Lines struct {
+			Begin int `json:"begin"`
+		} `json:"lines"`
+		Positions struct {
+			Begin struct {
+				Line int `json:"line"`
+			} `json:"begin"`
+		} `json:"positions"`
+	} `json:"location"`
+}
+
+func vscodeRun(t *testing.T, extra ...string) (int, []cliIssue, string) {
+	t.Helper()
+	code, stdout, stderr := runCLI(t, extra...)
+	var issues []cliIssue
+	if err := json.Unmarshal([]byte(stdout), &issues); err != nil {
+		t.Fatalf("stdout is not a JSON array (exit %d, stderr %q): %v\n%s", code, stderr, err, stdout)
+	}
+	return code, issues, stderr
+}
+
+// TestCodeClimateForVSCode runs the exact command line the extension sends.
+func TestCodeClimateForVSCode(t *testing.T) {
+	path := vscodeRepo(t, dirtyPlaybook)
+	code, issues, _ := vscodeRun(t, "--offline", "--nocolor", "-f", "codeclimate", path)
+	if code != exitViolations {
+		t.Errorf("got exit %d, want %d", code, exitViolations)
+	}
+	if len(issues) != 2 {
+		t.Fatalf("got %d issues, want 2: %+v", len(issues), issues)
+	}
+	play, task := issues[0], issues[1]
+	if play.Type != "issue" || play.CheckName != "name[play]" || play.Severity != "major" ||
+		play.Description != "All plays should be named." || play.URL != "https://docs.ansible.com/projects/lint/rules/name/" {
+		t.Errorf("first issue = %+v", play)
+	}
+	if play.Location.Path != "site-playbook.yml" || play.Location.Positions.Begin.Line != 2 {
+		t.Errorf("first location = %+v, want site-playbook.yml positions line 2", play.Location)
+	}
+	if task.CheckName != "name[missing]" || task.Location.Lines.Begin != 4 {
+		t.Errorf("second issue = %+v, want name[missing] at lines.begin 4", task)
+	}
+}
+
+func TestCodeClimateCleanFileIsAnEmptyArray(t *testing.T) {
+	path := vscodeRepo(t, cleanPlaybook)
+	code, stdout, stderr := runCLI(t, "--offline", "--nocolor", "-f", "codeclimate", path)
+	if code != exitClean || strings.TrimSpace(stdout) != "[]" {
+		t.Errorf("exit %d, stdout %q (stderr %q), want 0 and []", code, stdout, stderr)
+	}
+}
+
+func TestCodeClimateNativeIDs(t *testing.T) {
+	path := vscodeRepo(t, dirtyPlaybook)
+	_, issues, _ := vscodeRun(t, "--ids", "native", "-f", "codeclimate", path)
+	if len(issues) == 0 || issues[0].CheckName != "name.play-missing" ||
+		issues[0].Description != "This play has no name. Add one so logs can identify it." {
+		t.Errorf("issues = %+v, want the native id and wording", issues)
+	}
+}
+
+// TestCodeClimateReportsAnUncheckedFile pins that a broken file shows up in the
+// editor, which ignores the exit code once stdout holds JSON.
+func TestCodeClimateReportsAnUncheckedFile(t *testing.T) {
+	path := vscodeRepo(t, dirtyPlaybook+"  [[[ not yaml\n")
+	code, issues, stderr := vscodeRun(t, "--offline", "--nocolor", "-f", "codeclimate", path)
+	if code != exitIncomplete {
+		t.Errorf("got exit %d, want %d", code, exitIncomplete)
+	}
+	if !strings.Contains(stderr, "not checked") {
+		t.Errorf("stderr = %q, want the unchecked file still reported there", stderr)
+	}
+	i := slices.IndexFunc(issues, func(i cliIssue) bool { return i.CheckName == "astl[unchecked]" })
+	if i < 0 {
+		t.Fatalf("issues = %+v, want an astl[unchecked] issue", issues)
+	}
+	got := issues[i]
+	if got.Severity != "major" || got.Location.Path != "site-playbook.yml" || got.Location.Lines.Begin != 1 {
+		t.Errorf("unchecked issue = %+v", got)
+	}
+	if !strings.Contains(got.Description, "not valid YAML") || strings.HasPrefix(got.Description, "astl: ") {
+		t.Errorf("description = %q, want the reason without the astl: prefix", got.Description)
+	}
+}
+
+// TestFixIsRefused: astl rewrites nothing, and empty stdout is what makes the
+// extension show the message to the user.
+func TestFixIsRefused(t *testing.T) {
+	path := vscodeRepo(t, dirtyPlaybook)
+	code, stdout, stderr := runCLI(t, "--offline", "--nocolor", "-f", "codeclimate", "--fix", path)
+	if code != exitError || stdout != "" {
+		t.Errorf("exit %d, stdout %q, want %d and nothing on stdout", code, stdout, exitError)
+	}
+	if !strings.Contains(stderr, "astl: --fix is not supported; disable ansible.validation.lint.autoFixOnSave") {
+		t.Errorf("stderr = %q, want the setting to turn off named", stderr)
+	}
+}
+
+// TestPolicyFlagsStayFatal: an ignored --profile would change the verdict
+// without saying so.
+func TestPolicyFlagsStayFatal(t *testing.T) {
+	code, stdout, _ := runCLI(t, "--profile", "min", fixture(t, cleanPlaybook))
+	if code != exitError || stdout != "" {
+		t.Errorf("exit %d, stdout %q, want %d and nothing on stdout", code, stdout, exitError)
+	}
+}
+
+// TestOfflineAndNocolorChangeNothing guards the parity surface: the flags are
+// accepted for ansible-lint compatibility and must not touch pep8 output.
+func TestOfflineAndNocolorChangeNothing(t *testing.T) {
+	path := fixture(t, dirtyPlaybook)
+	wantCode, want, _ := runCLI(t, path)
+	code, got, _ := runCLI(t, "--offline", "--nocolor", path)
+	if code != wantCode || got != want {
+		t.Errorf("exit %d, stdout %q, want %d, %q", code, got, wantCode, want)
+	}
+}

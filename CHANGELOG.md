@@ -8,6 +8,17 @@ All notable changes to this project are documented here. Format:
 
 ## [Unreleased]
 
+### Added - 2026-12-09
+
+- `-f codeclimate` writes a JSON array of CodeClimate issues, the format the
+  VS Code Ansible extension reads, so it can run astl in place of ansible-lint.
+  A file astl could not check is reported as an `astl[unchecked]` issue, and a
+  clean run writes `[]`. See docs/editors.md for the setup.
+- `--offline` and `--nocolor` are accepted and ignored, for ansible-lint
+  compatibility.
+- `--fix` is refused with exit 1 and a message naming the editor setting to
+  turn off.
+
 ### Changed - 2026-10-19
 
 - The GitHub Action now verifies the release's cosign signature before running

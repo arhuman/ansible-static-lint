@@ -1,4 +1,5 @@
-// Package format renders findings as pep8 lines or SARIF 2.1.0 documents.
+// Package format renders findings as pep8 lines, SARIF 2.1.0 documents or
+// CodeClimate issue arrays.
 package format
 
 import (
@@ -311,6 +312,84 @@ func sarifInvocations(workDir string) []sarifInvocation {
 		ExecutionSuccessful: true,
 		WorkingDirectory:    &sarifArtifact{URI: uri},
 	}}
+}
+
+// Unchecked is a file the run could not check: Path as astl prints it, and
+// Reason, the diagnostic stderr carries without its `astl: ` prefix.
+type Unchecked struct{ Path, Reason string }
+
+// uncheckedCheck names an unchecked file in both taxonomies. It is astl's own
+// id, so no skip_list entry or noqa comment written for ansible-lint hides it.
+const uncheckedCheck = "astl[unchecked]"
+
+type (
+	ccLines struct {
+		Begin int `json:"begin"`
+	}
+	ccPosition struct {
+		Line   int `json:"line"`
+		Column int `json:"column"`
+	}
+	ccPositions struct {
+		Begin ccPosition `json:"begin"`
+	}
+	ccLocation struct {
+		Path      string       `json:"path"`
+		Lines     *ccLines     `json:"lines,omitempty"`
+		Positions *ccPositions `json:"positions,omitempty"`
+	}
+	ccIssue struct {
+		Type        string     `json:"type"`
+		CheckName   string     `json:"check_name"`
+		Description string     `json:"description"`
+		Severity    string     `json:"severity"`
+		URL         string     `json:"url,omitempty"`
+		Location    ccLocation `json:"location"`
+	}
+)
+
+// CodeClimate writes findings as a JSON array of CodeClimate issues, the
+// format the VS Code Ansible extension reads (ADR 0011). Like SARIF it answers
+// to its consumer, not to upstream's own CodeClimate output.
+//
+// A finding with a column is located by `positions.begin`, one without by
+// `lines.begin`; a column is never invented. A warning, which includes an
+// ignored finding, is "minor", anything else "major". Findings keep the order
+// they are given in, as SARIF does. Each unchecked file follows them as an
+// `astl[unchecked]` issue on line 1, because the extension ignores the exit
+// code once stdout holds JSON. A clean run writes `[]`, never nothing.
+func CodeClimate(w io.Writer, findings []rules.Finding, style rules.IDStyle, unchecked []Unchecked) error {
+	out := make([]ccIssue, 0, len(findings)+len(unchecked))
+	for _, f := range findings {
+		severity := "major"
+		if f.Warning {
+			severity = "minor"
+		}
+		loc := ccLocation{Path: f.Path, Lines: &ccLines{Begin: f.Line}}
+		if f.Column > 0 {
+			loc = ccLocation{Path: f.Path, Positions: &ccPositions{Begin: ccPosition{Line: f.Line, Column: f.Column}}}
+		}
+		out = append(out, ccIssue{
+			Type:        "issue",
+			CheckName:   rules.TagFor(f.Tag, style),
+			Description: f.MessageFor(style),
+			Severity:    severity,
+			URL:         upstreamRuleDoc + rules.BaseRule(f.Tag) + "/",
+			Location:    loc,
+		})
+	}
+	for _, u := range unchecked {
+		out = append(out, ccIssue{
+			Type:        "issue",
+			CheckName:   uncheckedCheck,
+			Description: u.Reason,
+			Severity:    "major",
+			Location:    ccLocation{Path: u.Path, Lines: &ccLines{Begin: 1}},
+		})
+	}
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(out)
 }
 
 func sarifResults(findings []rules.Finding, style rules.IDStyle) []sarifResult {
