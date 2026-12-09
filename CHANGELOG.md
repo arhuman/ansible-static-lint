@@ -8,6 +8,8 @@ All notable changes to this project are documented here. Format:
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
 ### Added - 2026-12-09
 
 - `-f codeclimate` writes a JSON array of CodeClimate issues, the format the

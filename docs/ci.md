@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: arhuman/ansible-static-lint@v0.7.2
+      - uses: arhuman/ansible-static-lint@v0.8.0
 ```
 
 The action downloads a release binary, verifies the release's cosign signature
@@ -47,7 +47,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: arhuman/ansible-static-lint@v0.7.2
+      - uses: arhuman/ansible-static-lint@v0.8.0
 ```
 
 Without the action, install the binary yourself:
@@ -81,7 +81,7 @@ while the log looks like an ordinary lint failure. Let the upload run, then
 decide:
 
 ```yaml
-      - uses: arhuman/ansible-static-lint@v0.7.2
+      - uses: arhuman/ansible-static-lint@v0.8.0
         id: astl
         with:
           format: sarif
@@ -107,7 +107,7 @@ reach code scanning and the job still goes red. Drop either that input or the
 ```yaml
 repos:
   - repo: https://github.com/arhuman/ansible-static-lint
-    rev: v0.7.2
+    rev: v0.8.0
     hooks:
       - id: astl
 ```
