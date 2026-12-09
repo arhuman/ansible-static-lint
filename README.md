@@ -231,6 +231,28 @@ Adopting the fast tier costs no configuration, since `--ids upstream` is the
 default. [docs/ci.md](docs/ci.md) has the full workflows: action inputs, SARIF
 upload to GitHub code scanning, and the pre-commit variants.
 
+## Using astl in VS Code
+
+The [Red Hat Ansible extension](https://marketplace.visualstudio.com/items?itemName=redhat.ansible)
+can run astl in place of ansible-lint, which turns its lint on save from
+seconds into milliseconds. Point it at the binary in your user or workspace
+`settings.json`:
+
+```json
+{
+  "ansible.validation.lint.path": "/absolute/path/to/astl",
+  "ansible.validation.lint.arguments": "",
+  "ansible.validation.lint.autoFixOnSave": false,
+  "ansible.executionEnvironment.enabled": false
+}
+```
+
+Findings then show in the Problems panel on open and save, with a link to each
+rule's page. There is no autofix, and the 11 runtime-dependent rules stay with
+ansible-lint, so keep it in the deep tier above.
+[docs/editors.md](docs/editors.md) explains each setting and what changes
+compared with ansible-lint.
+
 ## Usage
 
 ```sh
