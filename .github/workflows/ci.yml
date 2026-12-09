@@ -266,6 +266,11 @@ jobs:
 
       - name: Install it the way the README says
         shell: bash
+        # The image's /opt/pipx is group-writable, which current pipx refuses;
+        # a private home keeps the install path the README describes.
+        env:
+          PIPX_HOME: ${{ runner.temp }}/pipx
+          PIPX_BIN_DIR: ${{ runner.temp }}/pipx-bin
         run: |
           set -euo pipefail
           python -m pip install --quiet pipx
